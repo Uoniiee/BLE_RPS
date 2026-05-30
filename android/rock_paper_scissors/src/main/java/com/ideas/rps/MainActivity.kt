@@ -38,7 +38,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var myChoiceLayout: LinearLayout
     private lateinit var myChoiceEmoji: TextView
     private lateinit var myChoiceText: TextView
-    private lateinit var resultLayout: LinearLayout
+    private lateinit var gameButtonsArea: LinearLayout
+    private lateinit var resultArea: LinearLayout
     private lateinit var resultText: TextView
     private lateinit var resultMyMoveEmoji: TextView
     private lateinit var resultMyMove: TextView
@@ -64,7 +65,7 @@ class MainActivity : ComponentActivity() {
             } else if (!isLocationEnabled()) {
                 toast("请打开系统位置信息（GPS），否则可能无法发现附近设备")
             }
-            toast("权限就绪，点击「开始连接」")
+            toast("权限就绪，点击右上角「开始连接」")
         } else {
             toast("缺少蓝牙权限，无法使用")
         }
@@ -87,7 +88,8 @@ class MainActivity : ComponentActivity() {
         myChoiceLayout = findViewById(R.id.my_choice_layout)
         myChoiceEmoji = findViewById(R.id.my_choice_emoji)
         myChoiceText = findViewById(R.id.my_choice_text)
-        resultLayout = findViewById(R.id.result_layout)
+        gameButtonsArea = findViewById(R.id.game_buttons_area)
+        resultArea = findViewById(R.id.result_area)
         resultText = findViewById(R.id.result_text)
         resultMyMoveEmoji = findViewById(R.id.result_my_move_emoji)
         resultMyMove = findViewById(R.id.result_my_move)
@@ -216,7 +218,8 @@ class MainActivity : ComponentActivity() {
         roundOver = false
         myChoiceLayout.visibility = View.GONE
         opponentStatusLayout.visibility = View.GONE
-        resultLayout.visibility = View.GONE
+        resultArea.visibility = View.GONE
+        gameButtonsArea.visibility = View.VISIBLE
         btnNewRound.visibility = View.GONE
         chooseLabel.visibility = View.VISIBLE
         buttonRow.visibility = View.VISIBLE
@@ -234,7 +237,8 @@ class MainActivity : ComponentActivity() {
                 chooseLabel.visibility = View.GONE
                 buttonRow.visibility = View.GONE
                 btnNewRound.visibility = View.GONE
-                resultLayout.visibility = View.GONE
+                resultArea.visibility = View.GONE
+                gameButtonsArea.visibility = View.GONE
                 myChoiceLayout.visibility = View.GONE
                 opponentStatusLayout.visibility = View.GONE
                 myChoice = null
@@ -289,10 +293,12 @@ class MainActivity : ComponentActivity() {
         resultMyMove.text = moveName(mine)
         resultOpponentMoveEmoji.text = moveEmoji(opp)
         resultOpponentMove.text = moveName(opp)
-        resultLayout.visibility = View.VISIBLE
+        // 切换底部区域：按钮区隐藏，结果区显示
+        gameButtonsArea.visibility = View.GONE
+        resultArea.visibility = View.VISIBLE
         opponentStatusLayout.visibility = View.GONE
         btnNewRound.visibility = View.VISIBLE
-        hintText.text = "点击「再来一局」继续"
+        hintText.text = "点击右上角「再来一局」继续"
         roundOver = true
     }
 
