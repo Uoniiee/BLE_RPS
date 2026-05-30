@@ -162,6 +162,12 @@ class MainActivity : ComponentActivity() {
 
     private fun makeChoice(move: String) {
         if (myChoice != null || roundOver) return
+        // 未连接时不允许出拳
+        val state = 通信器.连接状态流.value
+        if (state !is 连接状态.已连接) {
+            toast("尚未连接到对手")
+            return
+        }
 
         myChoice = move
         myChoiceEmoji.text = moveEmoji(move)
@@ -212,6 +218,13 @@ class MainActivity : ComponentActivity() {
                 hintText.text = "已断开，点击「开始连接」重新连接"
                 chooseLabel.visibility = View.GONE
                 buttonRow.visibility = View.GONE
+                btnNewRound.visibility = View.GONE
+                resultLayout.visibility = View.GONE
+                myChoiceLayout.visibility = View.GONE
+                opponentStatusLayout.visibility = View.GONE
+                myChoice = null
+                opponentChoice = null
+                roundOver = false
                 updateConnectionUI("未连接", R.drawable.status_dot_gray)
             } else {
                 hintText.text = "正在启动..."
