@@ -13,6 +13,7 @@ import android.widget.*
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import com.ideas.rps.BuildConfig
 import com.uoniiee.blechineseapi.*
 import kotlinx.coroutines.*
 import org.json.JSONObject
@@ -99,6 +100,10 @@ class MainActivity : ComponentActivity() {
         btnPaper = findViewById(R.id.btn_paper)
         btnNewRound = findViewById(R.id.btn_new_round)
         btnConnect = findViewById(R.id.btn_connect)
+
+        // 显示版本号
+        val versionText = findViewById<TextView>(R.id.version_text)
+        versionText.text = "v${BuildConfig.VERSION_NAME}"
 
         btnRock.setOnClickListener { makeChoice("r") }
         btnScissors.setOnClickListener { makeChoice("s") }

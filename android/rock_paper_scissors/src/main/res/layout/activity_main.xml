@@ -29,6 +29,14 @@
         android:text="BLE 双人对战"
         android:textSize="14sp"
         android:textColor="#757575"
+        android:layout_marginBottom="4dp" />
+
+    <TextView
+        android:id="@+id/version_text"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:textColor="#BDBDBD"
+        android:textSize="12sp"
         android:layout_marginBottom="16dp" />
 
     <!-- 连接状态 -->
