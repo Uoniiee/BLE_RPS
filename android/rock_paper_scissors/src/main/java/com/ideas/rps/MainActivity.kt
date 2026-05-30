@@ -1,8 +1,11 @@
 package com.ideas.rps
 
 import android.Manifest
-import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothAdapter
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.location.LocationManager
 import android.os.Build
 import android.os.Bundle
 import android.view.View
@@ -52,7 +55,14 @@ class MainActivity : ComponentActivity() {
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { permissions ->
-        if (permissions.values.all { it }) {
+        val allGranted = permissions.values.all { it }
+        if (allGranted) {
+            // 权限就绪后检查蓝牙和位置开关
+            if (!isBluetoothEnabled()) {
+                startActivity(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+            } else if (!isLocationEnabled()) {
+                toast("请打开系统位置信息（GPS），否则可能无法发现附近设备")
+            }
             toast("权限就绪，点击「开始连接」")
         } else {
             toast("缺少蓝牙权限，无法使用")
@@ -308,6 +318,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun requestPermissions() {
+        // 与 v0.6.1 对齐：全版本始终请求 ACCESS_FINE_LOCATION，
+        // 避免国产机型因缺少位置权限导致 BLE 扫描失败
         val perms = mutableListOf<String>()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_SCAN)
@@ -319,13 +331,34 @@ class MainActivity : ComponentActivity() {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT)
                 != PackageManager.PERMISSION_GRANTED
             ) perms.add(Manifest.permission.BLUETOOTH_CONNECT)
-        } else {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
-                != PackageManager.PERMISSION_GRANTED
-            ) perms.add(Manifest.permission.ACCESS_FINE_LOCATION)
         }
+        // 全版本始终请求位置权限（国产 ROM 兼容的关键）
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
+            != PackageManager.PERMISSION_GRANTED
+        ) perms.add(Manifest.permission.ACCESS_FINE_LOCATION)
+
         if (perms.isNotEmpty()) {
             permissionLauncher.launch(perms.toTypedArray())
+        } else {
+            // 权限都已授予，检查蓝牙和位置开关
+            if (!isBluetoothEnabled()) {
+                startActivity(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+            } else if (!isLocationEnabled()) {
+                toast("请打开系统位置信息，否则可能无法发现附近设备")
+            }
+        }
+    }
+
+    private fun isBluetoothEnabled(): Boolean =
+        BluetoothAdapter.getDefaultAdapter()?.isEnabled == true
+
+    private fun isLocationEnabled(): Boolean {
+        val lm = getSystemService(Context.LOCATION_SERVICE) as LocationManager
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            lm.isLocationEnabled
+        } else {
+            lm.isProviderEnabled(LocationManager.GPS_PROVIDER)
+                || lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
         }
     }
 
