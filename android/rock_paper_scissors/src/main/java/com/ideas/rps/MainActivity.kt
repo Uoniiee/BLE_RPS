@@ -39,6 +39,7 @@ class MainActivity : ComponentActivity() {
     private var opponentChoice: String? = null
     private var roundOver = false
     private var connectionOperationInProgress = false
+    private var localDisconnectInProgress = false
     private var waitingForPeerReconnect = false
     private var onlineNoticeSent = false
     private var peerSessionActive = false
@@ -178,8 +179,14 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun renderConnectionState(state: 连接状态) {
+        if (localDisconnectInProgress && state !is 连接状态.未启动 && state !is 连接状态.出错) {
+            renderLocalDisconnectingState()
+            return
+        }
+
         when (state) {
             连接状态.未启动 -> {
+                localDisconnectInProgress = false
                 peerSessionActive = false
                 waitingForPeerReconnect = false
                 onlineNoticeSent = false
@@ -217,6 +224,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             is 连接状态.出错 -> {
+                localDisconnectInProgress = false
                 peerSessionActive = false
                 waitingForPeerReconnect = false
                 onlineNoticeSent = false
@@ -363,6 +371,7 @@ class MainActivity : ComponentActivity() {
             val state = 通信器.连接状态流.value
             try {
                 if (state is 连接状态.已连接 || state is 连接状态.扫描广播中 || state is 连接状态.启动中) {
+                    localDisconnectInProgress = true
                     peerSessionActive = false
                     waitingForPeerReconnect = false
                     onlineNoticeSent = false
@@ -383,6 +392,7 @@ class MainActivity : ComponentActivity() {
                     hintText.text = "已断开，点击「开始连接」重新连接"
                     delay(500L)
                 } else {
+                    localDisconnectInProgress = false
                     peerSessionActive = false
                     waitingForPeerReconnect = false
                     onlineNoticeSent = false
@@ -403,6 +413,18 @@ class MainActivity : ComponentActivity() {
                 renderConnectionState(通信器.连接状态流.value)
             }
         }
+    }
+
+    private fun renderLocalDisconnectingState() {
+        peerSessionActive = false
+        waitingForPeerReconnect = false
+        onlineNoticeSent = false
+        resetRoundData()
+        hideGameUi()
+        btnConnect.text = "断开中"
+        btnConnect.isEnabled = false
+        updateConnectionUI("未连接", R.drawable.status_dot_gray)
+        hintText.text = "已断开，点击「开始连接」重新连接"
     }
 
     private suspend fun sendPeerStopNotice() {
