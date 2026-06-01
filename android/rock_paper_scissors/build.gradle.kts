@@ -11,8 +11,8 @@ android {
         applicationId = "com.ideas.rps"
         minSdk = 26
         targetSdk = 35
-        versionCode = 6
-        versionName = "1.0.5"
+        versionCode = 27
+        versionName = "1.0.26"
     }
 
     buildFeatures {
@@ -37,10 +37,13 @@ dependencies {
 }
 
 // APK文件名加版本号
-tasks.register<Copy>("renameApk") {
+tasks.register("renameApk") {
     dependsOn("assembleDebug")
-    from(layout.buildDirectory.dir("outputs/apk/debug"))
-    into(layout.buildDirectory.dir("outputs/apk/debug"))
-    include("rock_paper_scissors-debug.apk")
-    rename { "rock_paper_scissors-v1.0.1-debug.apk" }
+    doLast {
+        copy {
+            from(layout.buildDirectory.file("outputs/apk/debug/rock_paper_scissors-debug.apk"))
+            into(layout.buildDirectory.dir("outputs/apk/debug"))
+            rename { "rock_paper_scissors-v1.0.26-debug.apk" }
+        }
+    }
 }

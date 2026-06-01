@@ -5,7 +5,6 @@
     android:orientation="vertical"
     android:background="#F5F5F5">
 
-    <!-- 顶部栏：标题 + 版本 + 连接按钮 -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -81,7 +80,6 @@
         </LinearLayout>
     </LinearLayout>
 
-    <!-- 可滚动内容区 -->
     <ScrollView
         android:layout_width="match_parent"
         android:layout_height="0dp"
@@ -95,7 +93,6 @@
             android:orientation="vertical"
             android:gravity="center_horizontal">
 
-            <!-- 连接状态 -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -122,7 +119,6 @@
                     android:layout_marginStart="8dp" />
             </LinearLayout>
 
-            <!-- 状态提示 -->
             <TextView
                 android:id="@+id/hint_text"
                 android:layout_width="match_parent"
@@ -134,7 +130,6 @@
                 android:gravity="center"
                 android:layout_marginBottom="10dp" />
 
-            <!-- 对手状态 -->
             <LinearLayout
                 android:id="@+id/opponent_status_layout"
                 android:layout_width="match_parent"
@@ -149,7 +144,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="❓"
+                    android:text="?"
                     android:textSize="32sp" />
 
                 <TextView
@@ -163,7 +158,6 @@
                     android:layout_marginStart="8dp" />
             </LinearLayout>
 
-            <!-- 我的选择 -->
             <LinearLayout
                 android:id="@+id/my_choice_layout"
                 android:layout_width="match_parent"
@@ -193,7 +187,6 @@
         </LinearLayout>
     </ScrollView>
 
-    <!-- 底部固定区：游戏按钮 或 结果展示 -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -201,13 +194,12 @@
         android:padding="12dp"
         android:background="@android:color/white">
 
-        <!-- 出拳按钮区（游戏进行中） -->
         <LinearLayout
             android:id="@+id/game_buttons_area"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical"
-            android:visibility="visible">
+            android:visibility="gone">
 
             <TextView
                 android:id="@+id/choose_label"
@@ -233,7 +225,7 @@
                     android:layout_width="0dp"
                     android:layout_height="72dp"
                     android:layout_weight="1"
-                    android:text="✊\n石头"
+                    android:text="石头"
                     android:textSize="18sp"
                     android:textColor="@android:color/white"
                     android:backgroundTint="#D32F2F"
@@ -244,7 +236,7 @@
                     android:layout_width="0dp"
                     android:layout_height="72dp"
                     android:layout_weight="1"
-                    android:text="✌️\n剪刀"
+                    android:text="剪刀"
                     android:textSize="18sp"
                     android:textColor="@android:color/white"
                     android:backgroundTint="#1976D2"
@@ -255,7 +247,7 @@
                     android:layout_width="0dp"
                     android:layout_height="72dp"
                     android:layout_weight="1"
-                    android:text="🖐\n布"
+                    android:text="布"
                     android:textSize="18sp"
                     android:textColor="@android:color/white"
                     android:backgroundTint="#388E3C"
@@ -263,7 +255,6 @@
             </LinearLayout>
         </LinearLayout>
 
-        <!-- 结果展示区（游戏结束，替换按钮区） -->
         <LinearLayout
             android:id="@+id/result_area"
             android:layout_width="match_parent"
@@ -293,17 +284,20 @@
                     android:layout_weight="1"
                     android:orientation="vertical"
                     android:gravity="center">
+
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:text="你"
                         android:textSize="11sp"
                         android:textColor="#757575" />
+
                     <TextView
                         android:id="@+id/result_my_move_emoji"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:textSize="36sp" />
+
                     <TextView
                         android:id="@+id/result_my_move"
                         android:layout_width="wrap_content"
@@ -327,17 +321,20 @@
                     android:layout_weight="1"
                     android:orientation="vertical"
                     android:gravity="center">
+
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:text="对手"
                         android:textSize="11sp"
                         android:textColor="#757575" />
+
                     <TextView
                         android:id="@+id/result_opponent_move_emoji"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:textSize="36sp" />
+
                     <TextView
                         android:id="@+id/result_opponent_move"
                         android:layout_width="wrap_content"

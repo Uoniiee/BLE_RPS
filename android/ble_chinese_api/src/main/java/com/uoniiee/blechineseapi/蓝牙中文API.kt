@@ -140,6 +140,7 @@ class 蓝牙通信器<消息>(
     private val 可写连接 = ConcurrentHashMap<String, 可写邻机连接>()
     private val 已订阅设备 = ConcurrentHashMap<String, BluetoothDevice>()
     private val 已处理消息编号 = ConcurrentHashMap<String, Long>()
+    private val 最近连接尝试时间 = ConcurrentHashMap<String, Long>()
     private val 发送序号 = AtomicLong(System.currentTimeMillis())
     private val 最近发现日志时间 = ConcurrentHashMap<String, Long>()
     private var 扫描总数 = 0
@@ -231,6 +232,7 @@ class 蓝牙通信器<消息>(
         可写连接.clear()
         已订阅设备.clear()
         已处理消息编号.clear()
+        最近连接尝试时间.clear()
         最近发现日志时间.clear()
         地址到稳定编号.clear()
         扫描总数 = 0
@@ -587,7 +589,11 @@ class 蓝牙通信器<消息>(
         if (device == null) return
         val 地址 = device.address ?: return
         val 设备编号 = 信息.稳定编号
+        val 旧设备编号 = 地址到稳定编号[地址] ?: 地址
         地址到稳定编号[地址] = 设备编号
+        if (旧设备编号 != 设备编号) {
+            合并邻机身份(旧设备编号, 设备编号)
+        }
         val 已有记录 = 已发现邻机[设备编号]
         已发现邻机[设备编号] = 已有记录
             ?.copy(
@@ -601,15 +607,86 @@ class 蓝牙通信器<消息>(
             记录发现邻机事件(设备编号, 名称, 信息.角色, 地址, 信息.来源)
         }
         发布邻机状态()
-        if (Gatt连接.containsKey(设备编号).not()) {
-            if (!应该连接对端(信息)) {
-                记录跳过连接事件(设备编号, 信息.角色)
-                return
-            }
+        if (!应该连接对端(信息)) {
+            记录跳过连接事件(设备编号, 信息.角色)
+            return
+        }
+
+        val 记录 = 已发现邻机[设备编号]
+        val 已有Gatt = Gatt连接[设备编号]
+        if (已有Gatt != null && 记录?.可写入 != true && 可以清理不可写连接(设备编号, 记录)) {
+            记录调试事件("清理陈旧 GATT 后准备重连：$设备编号")
+            Gatt连接.remove(设备编号)
+            runCatching { 已有Gatt.close() }
+        }
+
+        if (Gatt连接.containsKey(设备编号).not() && 可以重试连接(设备编号)) {
+            最近连接尝试时间[设备编号] = System.currentTimeMillis()
             Gatt连接[设备编号] =
                 device.connectGatt(应用上下文, false, Gatt客户端回调, BluetoothDevice.TRANSPORT_LE)
             记录调试事件("请求连接邻机：$设备编号，地址=$地址，角色=${信息.角色 ?: "未知"}，来源=${信息.来源}")
         }
+    }
+
+    private fun 合并邻机身份(旧设备编号: String, 新设备编号: String) {
+        val 旧记录 = 已发现邻机.remove(旧设备编号)
+        if (旧记录 != null) {
+            val 新记录 = 已发现邻机[新设备编号]
+            已发现邻机[新设备编号] = 新记录?.copy(
+                名称 = 新记录.名称 ?: 旧记录.名称,
+                通信角色 = 新记录.通信角色 ?: 旧记录.通信角色,
+                蓝牙地址 = 新记录.蓝牙地址 ?: 旧记录.蓝牙地址,
+                已连接 = 新记录.已连接 || 旧记录.已连接,
+                可写入 = 新记录.可写入 || 旧记录.可写入,
+                最近发现时间 = maxOf(新记录.最近发现时间, 旧记录.最近发现时间),
+            ) ?: 旧记录.copy(设备编号 = 新设备编号)
+            记录调试事件("合并邻机身份：$旧设备编号 -> $新设备编号")
+        }
+
+        Gatt连接.remove(旧设备编号)?.let { 旧Gatt ->
+            val 已有Gatt = Gatt连接.putIfAbsent(新设备编号, 旧Gatt)
+            if (已有Gatt != null && 已有Gatt !== 旧Gatt) {
+                runCatching { 旧Gatt.close() }
+            }
+        }
+
+        可写连接.remove(旧设备编号)?.let { 旧连接 ->
+            可写连接.putIfAbsent(
+                新设备编号,
+                可写邻机连接(
+                    设备编号 = 新设备编号,
+                    gatt = 旧连接.gatt,
+                    characteristic = 旧连接.characteristic,
+                    写入队列 = 旧连接.写入队列,
+                    正在写入 = 旧连接.正在写入,
+                    当前写入 = 旧连接.当前写入,
+                ),
+            )
+        }
+
+        已订阅设备.remove(旧设备编号)?.let { 设备 ->
+            已订阅设备.putIfAbsent(新设备编号, 设备)
+        }
+
+        最近连接尝试时间.remove(旧设备编号)?.let { 时间 ->
+            最近连接尝试时间.putIfAbsent(新设备编号, 时间)
+        }
+        最近发现日志时间.remove(旧设备编号)?.let { 时间 ->
+            最近发现日志时间.putIfAbsent(新设备编号, 时间)
+        }
+    }
+
+    private fun 可以重试连接(设备编号: String): Boolean {
+        val 现在 = System.currentTimeMillis()
+        val 上次 = 最近连接尝试时间[设备编号] ?: 0L
+        return 现在 - 上次 >= 3_000L
+    }
+
+    private fun 可以清理不可写连接(设备编号: String, 记录: 邻机记录?): Boolean {
+        val 现在 = System.currentTimeMillis()
+        val 上次尝试 = 最近连接尝试时间[设备编号] ?: 0L
+        val 等待时间 = if (记录?.已连接 == true) 8_000L else 3_000L
+        return 现在 - 上次尝试 >= 等待时间
     }
 
     private fun 应该连接对端(信息: 广播邻机信息): Boolean =
@@ -633,6 +710,7 @@ class 蓝牙通信器<消息>(
             val 设备编号 = 设备编号(device) ?: return
             if (newState == BluetoothProfile.STATE_CONNECTED) {
                 记录调试事件("服务端侧邻机已连接(status=$status)：$设备编号")
+                标记连接(device, 已连接 = true, 可写入 = false)
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 已订阅设备.remove(设备编号)
                 记录调试事件("服务端侧邻机已断开(status=$status)：$设备编号")
@@ -697,26 +775,39 @@ class 蓝牙通信器<消息>(
                 if (设备编号 != null) {
                     可写连接.remove(设备编号)
                     Gatt连接.remove(设备编号)
+                    最近连接尝试时间.remove(设备编号)
                 }
                 gatt.close()
             }
         }
 
         override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
+            val 设备编号 = 设备编号(gatt.device)
             if (status != BluetoothGatt.GATT_SUCCESS) {
-                记录调试事件("发现服务失败(status=$status)：${设备编号(gatt.device)}")
+                记录调试事件("发现服务失败(status=$status)：$设备编号")
+                if (设备编号 != null) {
+                    Gatt连接.remove(设备编号)
+                    可写连接.remove(设备编号)
+                    标记连接(gatt.device, 已连接 = false, 可写入 = false)
+                }
+                gatt.close()
                 return
             }
             val characteristic = gatt.getService(服务UUID)?.getCharacteristic(写入UUID)
             if (characteristic != null) {
-                val 设备编号 = 设备编号(gatt.device)
                 if (设备编号 != null) {
                     记录调试事件("发现可写特征，准备订阅通知：$设备编号")
                     订阅通知(gatt, characteristic)
                     标记连接(gatt.device, 已连接 = true, 可写入 = false)
                 }
             } else {
-                记录调试事件("未找到可写特征：${设备编号(gatt.device)}")
+                记录调试事件("未找到可写特征：$设备编号")
+                if (设备编号 != null) {
+                    Gatt连接.remove(设备编号)
+                    可写连接.remove(设备编号)
+                    标记连接(gatt.device, 已连接 = false, 可写入 = false)
+                }
+                gatt.close()
             }
         }
 
@@ -755,7 +846,9 @@ class 蓝牙通信器<消息>(
             } else {
                 可写连接.remove(设备编号)
                 记录调试事件("通知订阅写入失败(status=$status)：$设备编号")
-                标记连接(gatt.device, 已连接 = true, 可写入 = false)
+                Gatt连接.remove(设备编号)
+                标记连接(gatt.device, 已连接 = false, 可写入 = false)
+                gatt.close()
             }
         }
 
@@ -872,6 +965,8 @@ class 蓝牙通信器<消息>(
         val 可写数量 = 列表.count { it.可写入 }
         if (可写数量 > 0) {
             可变连接状态流.value = 连接状态.已连接(可写数量)
+        } else if (已启动) {
+            可变连接状态流.value = 连接状态.扫描广播中
         }
     }
 

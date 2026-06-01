@@ -9,27 +9,50 @@ import android.location.LocationManager
 import android.os.Build
 import android.os.Bundle
 import android.view.View
-import android.widget.*
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import com.ideas.rps.BuildConfig
-import com.uoniiee.blechineseapi.*
-import kotlinx.coroutines.*
+import com.uoniiee.blechineseapi.启动结果
+import com.uoniiee.blechineseapi.发送结果
+import com.uoniiee.blechineseapi.消息编解码器
+import com.uoniiee.blechineseapi.蓝牙通信器
+import com.uoniiee.blechineseapi.蓝牙通信配置
+import com.uoniiee.blechineseapi.邻机状态
+import com.uoniiee.blechineseapi.连接状态
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
 class MainActivity : ComponentActivity() {
 
-    // ---- 游戏状态 ----
     private var myChoice: String? = null
     private var opponentChoice: String? = null
     private var roundOver = false
+    private var connectionOperationInProgress = false
+    private var waitingForPeerReconnect = false
+    private var onlineNoticeSent = false
+    private var pendingDisconnectToken: String? = null
+    private var disconnectNoticeAcknowledged = false
+    private var peerSessionActive = false
+    private var choiceSendInProgress = false
+    private val lastPeerConnected = mutableMapOf<String, Boolean>()
+    private val lastPeerWritable = mutableMapOf<String, Boolean>()
+    private val pendingMoveAcks = mutableMapOf<String, CompletableDeferred<Unit>>()
 
-    // ---- BLE 通信器 ----
     private lateinit var 通信器: 蓝牙通信器<JSONObject>
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
-    // ---- UI 组件 ----
     private lateinit var statusDot: View
     private lateinit var statusText: TextView
     private lateinit var hintText: TextView
@@ -53,18 +76,11 @@ class MainActivity : ComponentActivity() {
     private lateinit var btnNewRound: Button
     private lateinit var btnConnect: Button
 
-    // ---- 权限请求 ----
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { permissions ->
-        val allGranted = permissions.values.all { it }
-        if (allGranted) {
-            // 权限就绪后检查蓝牙和位置开关
-            if (!isBluetoothEnabled()) {
-                startActivity(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
-            } else if (!isLocationEnabled()) {
-                toast("请打开系统位置信息（GPS），否则可能无法发现附近设备")
-            }
+        if (permissions.values.all { it }) {
+            checkBluetoothAndLocation()
             toast("权限就绪，点击右上角「开始连接」")
         } else {
             toast("缺少蓝牙权限，无法使用")
@@ -103,15 +119,15 @@ class MainActivity : ComponentActivity() {
         btnNewRound = findViewById(R.id.btn_new_round)
         btnConnect = findViewById(R.id.btn_connect)
 
-        // 显示版本号
-        val versionText = findViewById<TextView>(R.id.version_text)
-        versionText.text = "v${BuildConfig.VERSION_NAME}"
+        findViewById<TextView>(R.id.version_text).text = "v${BuildConfig.VERSION_NAME}"
 
         btnRock.setOnClickListener { makeChoice("r") }
         btnScissors.setOnClickListener { makeChoice("s") }
         btnPaper.setOnClickListener { makeChoice("p") }
         btnNewRound.setOnClickListener { newRound() }
         btnConnect.setOnClickListener { toggleConnection() }
+
+        renderConnectionState(连接状态.未启动)
     }
 
     private fun setupCommunicator() {
@@ -137,30 +153,121 @@ class MainActivity : ComponentActivity() {
             编解码器 = codec,
         )
 
-        // 监听连接状态
         scope.launch {
             通信器.连接状态流.collect { state ->
-                when (state) {
-                    is 连接状态.未启动 -> updateConnectionUI("未连接", R.drawable.status_dot_gray)
-                    is 连接状态.启动中 -> updateConnectionUI("启动中...", R.drawable.status_dot_blue)
-                    is 连接状态.扫描广播中 -> updateConnectionUI("寻找对手...", R.drawable.status_dot_blue)
-                    is 连接状态.已连接 -> {
-                        if (state.连接通道数量 > 0) {
-                            updateConnectionUI("已连接 (${state.连接通道数量} 通道)", R.drawable.status_dot_green)
-                            onConnected()
-                        }
-                    }
-                    is 连接状态.出错 -> updateConnectionUI("错误: ${state.原因}", R.drawable.status_dot_gray)
-                }
+                renderConnectionState(state)
             }
         }
 
-        // 监听收到的消息
         scope.launch {
             通信器.收到消息流.collect { msg ->
                 handleMessage(msg)
             }
         }
+
+        scope.launch {
+            通信器.调试事件流.collect { event ->
+                handleBleEvent(event)
+            }
+        }
+
+        scope.launch {
+            通信器.邻机状态流.collect { peers ->
+                handlePeerStates(peers)
+            }
+        }
+    }
+
+    private fun renderConnectionState(state: 连接状态) {
+        when (state) {
+            连接状态.未启动 -> {
+                peerSessionActive = false
+                onlineNoticeSent = false
+                btnConnect.text = "开始连接"
+                btnConnect.isEnabled = !connectionOperationInProgress
+                updateConnectionUI("未连接", R.drawable.status_dot_gray)
+                hintText.text = "点击右上角「开始连接」"
+                resetRoundData()
+                hideGameUi()
+            }
+            连接状态.启动中,
+            连接状态.扫描广播中 -> {
+                peerSessionActive = false
+                onlineNoticeSent = false
+                btnConnect.text = "连接中"
+                btnConnect.isEnabled = false
+                updateConnectionUI("寻找对手...", R.drawable.status_dot_blue)
+                hintText.text = "正在寻找对手..."
+                hideGameUi()
+            }
+            is 连接状态.已连接 -> {
+                btnConnect.text = "断开"
+                btnConnect.isEnabled = !connectionOperationInProgress
+                updateConnectionUI("已连接 (${state.连接通道数量} 通道)", R.drawable.status_dot_green)
+                sendOnlineNoticeOnce()
+                if (waitingForPeerReconnect) {
+                    peerSessionActive = false
+                    updateConnectionUI("寻找对手...", R.drawable.status_dot_blue)
+                    hintText.text = "对手已断开，正在寻找对手..."
+                    hideGameUi()
+                } else {
+                    peerSessionActive = true
+                    renderRoundUi()
+                }
+            }
+            is 连接状态.出错 -> {
+                peerSessionActive = false
+                onlineNoticeSent = false
+                btnConnect.text = "开始连接"
+                btnConnect.isEnabled = !connectionOperationInProgress
+                updateConnectionUI("错误: ${state.原因}", R.drawable.status_dot_gray)
+                hintText.text = "启动失败：${state.原因}"
+                hideGameUi()
+            }
+        }
+    }
+
+    private fun renderRoundUi() {
+        gameButtonsArea.visibility = if (roundOver) View.GONE else View.VISIBLE
+        resultArea.visibility = if (roundOver) View.VISIBLE else View.GONE
+        btnNewRound.visibility = if (roundOver) View.VISIBLE else View.GONE
+
+        if (choiceSendInProgress) {
+            gameButtonsArea.visibility = View.VISIBLE
+            resultArea.visibility = View.GONE
+            btnNewRound.visibility = View.GONE
+            chooseLabel.visibility = View.GONE
+            buttonRow.visibility = View.GONE
+            myChoiceLayout.visibility = View.GONE
+            opponentStatusLayout.visibility = if (opponentChoice == null) View.GONE else View.VISIBLE
+            hintText.text = "正在确认连接，请稍等"
+            return
+        }
+
+        if (roundOver) {
+            hintText.text = "点击右上角「再来一局」继续"
+            chooseLabel.visibility = View.GONE
+            buttonRow.visibility = View.GONE
+            opponentStatusLayout.visibility = View.GONE
+            return
+        }
+
+        gameButtonsArea.visibility = View.VISIBLE
+        chooseLabel.visibility = if (myChoice == null) View.VISIBLE else View.GONE
+        buttonRow.visibility = if (myChoice == null) View.VISIBLE else View.GONE
+        myChoiceLayout.visibility = if (myChoice == null) View.GONE else View.VISIBLE
+        opponentStatusLayout.visibility = if (opponentChoice == null) View.GONE else View.VISIBLE
+        hintText.text = if (myChoice == null) "已连接！请出拳" else "已选择，等待对手..."
+    }
+
+    private fun hideGameUi() {
+        gameButtonsArea.visibility = View.GONE
+        resultArea.visibility = View.GONE
+        btnNewRound.visibility = View.GONE
+        opponentStatusLayout.visibility = View.GONE
+        myChoiceLayout.visibility = View.GONE
+        chooseLabel.visibility = View.GONE
+        buttonRow.visibility = View.GONE
     }
 
     private fun updateConnectionUI(text: String, dotResId: Int) {
@@ -168,141 +275,247 @@ class MainActivity : ComponentActivity() {
         statusDot.setBackgroundResource(dotResId)
     }
 
-    private fun onConnected() {
-        btnConnect.text = "断开"
-        hintText.text = "已连接！请出拳"
-        chooseLabel.visibility = View.VISIBLE
-        buttonRow.visibility = View.VISIBLE
-    }
-
-    // ---- 游戏操作 ----
-
     private fun makeChoice(move: String) {
-        if (myChoice != null || roundOver) return
-        // 未连接时不允许出拳
+        if (myChoice != null || roundOver || choiceSendInProgress) return
         val state = 通信器.连接状态流.value
-        if (state !is 连接状态.已连接) {
-            toast("尚未连接到对手")
+        if (waitingForPeerReconnect || state !is 连接状态.已连接 || state.连接通道数量 <= 0) {
+            toast("连接中，请稍等")
             return
         }
 
-        myChoice = move
-        myChoiceEmoji.text = moveEmoji(move)
-        myChoiceText.text = "你选了：${moveName(move)}"
-        myChoiceLayout.visibility = View.VISIBLE
-        chooseLabel.visibility = View.GONE
-        buttonRow.visibility = View.GONE
-        hintText.text = "已选择，等待对手..."
+        val moveToken = System.currentTimeMillis().toString()
+        val ack = CompletableDeferred<Unit>()
+        pendingMoveAcks[moveToken] = ack
+        choiceSendInProgress = true
+        renderRoundUi()
 
         scope.launch {
-            val msg = JSONObject().apply { put("m", move) }
-            通信器.发送(msg)
-        }
+            val result = 通信器.发送(JSONObject().put("m", move).put("id", moveToken))
+            if (result is 发送结果.失败) {
+                pendingMoveAcks.remove(moveToken)
+                choiceSendInProgress = false
+                enterPeerSearchingState()
+                toast("对手已断开，正在寻找对手")
+                return@launch
+            }
 
-        checkResult()
+            val acknowledged = withTimeoutOrNull(2_000L) {
+                ack.await()
+                true
+            } == true
+            pendingMoveAcks.remove(moveToken)
+
+            if (!acknowledged || waitingForPeerReconnect) {
+                choiceSendInProgress = false
+                enterPeerSearchingState()
+                toast("对手已断开，正在寻找对手")
+                return@launch
+            }
+
+            myChoice = move
+            myChoiceEmoji.text = moveEmoji(move)
+            myChoiceText.text = "你选了：${moveName(move)}"
+            choiceSendInProgress = false
+            renderRoundUi()
+            checkResult()
+        }
     }
 
     private fun newRound() {
         if (!roundOver) return
-
         scope.launch {
-            val msg = JSONObject().apply { put("t", "n") }
-            通信器.发送(msg)
+            通信器.发送(JSONObject().put("t", "n"))
         }
         resetRound()
     }
 
     private fun resetRound() {
+        resetRoundData()
+        renderRoundUi()
+    }
+
+    private fun resetRoundData() {
         myChoice = null
         opponentChoice = null
         roundOver = false
-        myChoiceLayout.visibility = View.GONE
-        opponentStatusLayout.visibility = View.GONE
-        resultArea.visibility = View.GONE
-        gameButtonsArea.visibility = View.VISIBLE
-        btnNewRound.visibility = View.GONE
-        chooseLabel.visibility = View.VISIBLE
-        buttonRow.visibility = View.VISIBLE
-        hintText.text = "请出拳"
+        choiceSendInProgress = false
+        pendingMoveAcks.clear()
     }
 
     private fun toggleConnection() {
         scope.launch {
-            if (通信器.连接状态流.value is 连接状态.已连接
-                || 通信器.连接状态流.value is 连接状态.扫描广播中
-            ) {
-                通信器.停止()
-                btnConnect.text = "开始连接"
-                hintText.text = "已断开，点击「开始连接」重新连接"
-                chooseLabel.visibility = View.GONE
-                buttonRow.visibility = View.GONE
-                btnNewRound.visibility = View.GONE
-                resultArea.visibility = View.GONE
-                gameButtonsArea.visibility = View.GONE
-                myChoiceLayout.visibility = View.GONE
-                opponentStatusLayout.visibility = View.GONE
-                myChoice = null
-                opponentChoice = null
-                roundOver = false
-                updateConnectionUI("未连接", R.drawable.status_dot_gray)
-            } else {
-                hintText.text = "正在启动..."
-                val result = 通信器.启动()
-                if (result is 启动结果.失败) {
-                    hintText.text = "启动失败: ${result.原因}"
-                    toast("启动失败: ${result.原因}")
+            if (connectionOperationInProgress) return@launch
+            connectionOperationInProgress = true
+            btnConnect.isEnabled = false
+            val state = 通信器.连接状态流.value
+            try {
+                if (state is 连接状态.已连接 || state is 连接状态.扫描广播中 || state is 连接状态.启动中) {
+                    sendPeerStopNotice()
+                    delay(200L)
+                    通信器.停止()
+                    peerSessionActive = false
+                    waitingForPeerReconnect = false
+                    onlineNoticeSent = false
+                    resetRoundData()
+                    hideGameUi()
+                    updateConnectionUI("未连接", R.drawable.status_dot_gray)
+                    hintText.text = "已断开，点击「开始连接」重新连接"
+                    delay(500L)
+                } else {
+                    peerSessionActive = false
+                    waitingForPeerReconnect = false
+                    onlineNoticeSent = false
+                    resetRoundData()
+                    hideGameUi()
+                    btnConnect.text = "连接中"
+                    updateConnectionUI("寻找对手...", R.drawable.status_dot_blue)
+                    hintText.text = "正在寻找对手..."
+                    val result = 通信器.启动()
+                    if (result is 启动结果.失败) {
+                        hintText.text = "启动失败: ${result.原因}"
+                        toast("启动失败: ${result.原因}")
+                    }
+                    delay(1_500L)
                 }
+            } finally {
+                connectionOperationInProgress = false
+                renderConnectionState(通信器.连接状态流.value)
             }
         }
     }
 
-    // ---- 消息处理 ----
+    private suspend fun sendPeerStopNotice() {
+        val token = System.currentTimeMillis().toString()
+        pendingDisconnectToken = token
+        disconnectNoticeAcknowledged = false
+        repeat(6) {
+            通信器.发送(JSONObject().put("t", "peer_stop").put("id", token))
+            if (disconnectNoticeAcknowledged) return
+            delay(250L)
+        }
+    }
+
+    private fun sendOnlineNoticeOnce() {
+        if (onlineNoticeSent) return
+        onlineNoticeSent = true
+        scope.launch {
+            通信器.发送(JSONObject().put("t", "peer_online"))
+        }
+    }
 
     private fun handleMessage(msg: JSONObject) {
         when {
             msg.has("m") -> {
-                // 对手出拳
+                val moveToken = msg.optString("id")
+                if (moveToken.isNotBlank()) {
+                    scope.launch {
+                        通信器.发送(JSONObject().put("t", "move_ack").put("id", moveToken))
+                    }
+                }
+                waitingForPeerReconnect = false
                 opponentChoice = msg.getString("m")
-                opponentStatusLayout.visibility = View.VISIBLE
                 opponentStatus.text = "对手已选择"
+                renderRoundUi()
                 checkResult()
             }
-            msg.has("t") && msg.getString("t") == "n" -> {
-                // 对手请求新回合
-                if (roundOver) {
-                    resetRound()
+            msg.optString("t") == "n" -> {
+                if (roundOver) resetRound()
+            }
+            msg.optString("t") == "peer_stop" -> {
+                val token = msg.optString("id")
+                scope.launch {
+                    通信器.发送(JSONObject().put("t", "peer_stop_ack").put("id", token))
                 }
+                enterPeerSearchingState()
+            }
+            msg.optString("t") == "peer_stop_ack" -> {
+                if (msg.optString("id") == pendingDisconnectToken) {
+                    disconnectNoticeAcknowledged = true
+                }
+            }
+            msg.optString("t") == "peer_online" -> {
+                waitingForPeerReconnect = false
+                resetRoundData()
+                renderConnectionState(通信器.连接状态流.value)
+            }
+            msg.optString("t") == "move_ack" -> {
+                pendingMoveAcks.remove(msg.optString("id"))?.complete(Unit)
             }
         }
     }
+
+    private fun handleBleEvent(event: String) {
+        if (connectionOperationInProgress) return
+        if (event.contains("已断开")) {
+            if (peerSessionActive || isRoundUiVisible()) {
+                enterPeerSearchingState()
+            }
+            return
+        }
+        if (waitingForPeerReconnect && (
+                event.contains("服务端侧邻机已连接")
+                    || event.contains("已连接邻机")
+                    || event.contains("邻机已订阅通知")
+                    || event.contains("通知订阅写入成功")
+                )
+        ) {
+            waitingForPeerReconnect = false
+            resetRoundData()
+            renderConnectionState(通信器.连接状态流.value)
+        }
+    }
+
+    private fun handlePeerStates(peers: List<邻机状态>) {
+        if (!connectionOperationInProgress && peerSessionActive) {
+            val knownPeerDisconnected = peers.any { peer ->
+                val wasConnected = lastPeerConnected[peer.设备编号] == true
+                val wasWritable = lastPeerWritable[peer.设备编号] == true
+                wasConnected && !peer.已连接 || wasWritable && !peer.可写入
+            }
+            if (knownPeerDisconnected) {
+                enterPeerSearchingState()
+            }
+        }
+
+        lastPeerConnected.clear()
+        lastPeerWritable.clear()
+        peers.forEach { peer ->
+            lastPeerConnected[peer.设备编号] = peer.已连接
+            lastPeerWritable[peer.设备编号] = peer.可写入
+        }
+    }
+
+    private fun enterPeerSearchingState() {
+        peerSessionActive = false
+        waitingForPeerReconnect = true
+        resetRoundData()
+        updateConnectionUI("寻找对手...", R.drawable.status_dot_blue)
+        hintText.text = "对手已断开，正在寻找对手..."
+        hideGameUi()
+    }
+
+    private fun isRoundUiVisible(): Boolean =
+        gameButtonsArea.visibility == View.VISIBLE
+            || resultArea.visibility == View.VISIBLE
+            || btnNewRound.visibility == View.VISIBLE
 
     private fun checkResult() {
         val mine = myChoice ?: return
         val opp = opponentChoice ?: return
 
-        // 双方都已出拳，揭晓结果
         val outcome = judge(mine, opp)
-        val resultStr = when {
+        resultText.text = when {
             outcome > 0 -> "🎉 你赢了！"
             outcome < 0 -> "😞 你输了！"
             else -> "🤝 平局！"
         }
-
-        resultText.text = resultStr
         resultMyMoveEmoji.text = moveEmoji(mine)
         resultMyMove.text = moveName(mine)
         resultOpponentMoveEmoji.text = moveEmoji(opp)
         resultOpponentMove.text = moveName(opp)
-        // 切换底部区域：按钮区隐藏，结果区显示
-        gameButtonsArea.visibility = View.GONE
-        resultArea.visibility = View.VISIBLE
-        opponentStatusLayout.visibility = View.GONE
-        btnNewRound.visibility = View.VISIBLE
-        hintText.text = "点击右上角「再来一局」继续"
         roundOver = true
+        renderRoundUi()
     }
-
-    // ---- 辅助 ----
 
     private fun moveEmoji(move: String): String = when (move) {
         "r" -> "✊"
@@ -329,8 +542,6 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun requestPermissions() {
-        // 与 v0.6.1 对齐：全版本始终请求 ACCESS_FINE_LOCATION，
-        // 避免国产机型因缺少位置权限导致 BLE 扫描失败
         val perms = mutableListOf<String>()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_SCAN)
@@ -343,7 +554,6 @@ class MainActivity : ComponentActivity() {
                 != PackageManager.PERMISSION_GRANTED
             ) perms.add(Manifest.permission.BLUETOOTH_CONNECT)
         }
-        // 全版本始终请求位置权限（国产 ROM 兼容的关键）
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
             != PackageManager.PERMISSION_GRANTED
         ) perms.add(Manifest.permission.ACCESS_FINE_LOCATION)
@@ -351,12 +561,15 @@ class MainActivity : ComponentActivity() {
         if (perms.isNotEmpty()) {
             permissionLauncher.launch(perms.toTypedArray())
         } else {
-            // 权限都已授予，检查蓝牙和位置开关
-            if (!isBluetoothEnabled()) {
-                startActivity(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
-            } else if (!isLocationEnabled()) {
-                toast("请打开系统位置信息，否则可能无法发现附近设备")
-            }
+            checkBluetoothAndLocation()
+        }
+    }
+
+    private fun checkBluetoothAndLocation() {
+        if (!isBluetoothEnabled()) {
+            startActivity(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+        } else if (!isLocationEnabled()) {
+            toast("请打开系统位置信息，否则可能无法发现附近设备")
         }
     }
 
