@@ -24,7 +24,6 @@ import com.uoniiee.blechineseapi.蓝牙通信器
 import com.uoniiee.blechineseapi.蓝牙通信配置
 import com.uoniiee.blechineseapi.邻机状态
 import com.uoniiee.blechineseapi.连接状态
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -49,9 +48,6 @@ class MainActivity : ComponentActivity() {
     private var moveSequence = 0
     private val lastPeerConnected = mutableMapOf<String, Boolean>()
     private val lastPeerWritable = mutableMapOf<String, Boolean>()
-    private var pendingMoveAckToken: String? = null
-    private var pendingMoveAck: CompletableDeferred<Unit>? = null
-    private var pendingNewRoundAck: CompletableDeferred<Unit>? = null
 
     private lateinit var 通信器: 蓝牙通信器<JSONObject>
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -291,34 +287,21 @@ class MainActivity : ComponentActivity() {
         }
 
         val ackToken = nextMoveAckToken()
-        val ack = CompletableDeferred<Unit>()
-        pendingMoveAckToken = ackToken
-        pendingMoveAck = ack
         choiceSendInProgress = true
         renderRoundUi()
 
         scope.launch {
             val result = 通信器.发送(JSONObject().put("m", move + ackToken))
             if (result is 发送结果.失败) {
-                pendingMoveAckToken = null
-                pendingMoveAck = null
                 choiceSendInProgress = false
                 enterPeerSearchingState()
                 toast("对手已断开，正在寻找对手")
                 return@launch
             }
 
-            val acknowledged = withTimeoutOrNull(2_000L) {
-                ack.await()
-                true
-            } == true
-            pendingMoveAckToken = null
-            pendingMoveAck = null
-
-            if (!acknowledged || waitingForPeerReconnect) {
+            if (waitingForPeerReconnect) {
                 choiceSendInProgress = false
-                enterPeerSearchingState()
-                toast("对手已断开，正在寻找对手")
+                renderConnectionState(通信器.连接状态流.value)
                 return@launch
             }
 
@@ -333,32 +316,28 @@ class MainActivity : ComponentActivity() {
 
     private fun newRound() {
         if (!roundOver || newRoundSendInProgress) return
-        val ack = CompletableDeferred<Unit>()
-        pendingNewRoundAck = ack
         newRoundSendInProgress = true
         renderRoundUi()
         scope.launch {
-            val result = 通信器.发送(JSONObject().put("t", "n"))
-            if (result is 发送结果.失败) {
-                pendingNewRoundAck = null
+            val sent = sendShortMessageRepeated(
+                message = JSONObject().put("t", "n"),
+                repeats = 3,
+                gapMillis = 80L,
+                timeoutMillis = NOTICE_SEND_TIMEOUT_MS,
+            )
+            if (!sent) {
                 newRoundSendInProgress = false
                 enterPeerSearchingState()
                 toast("对手已断开，正在寻找对手")
                 return@launch
             }
 
-            val acknowledged = withTimeoutOrNull(2_000L) {
-                ack.await()
-                true
-            } == true
-            pendingNewRoundAck = null
             newRoundSendInProgress = false
 
-            if (acknowledged && !waitingForPeerReconnect) {
+            if (!waitingForPeerReconnect) {
                 resetRound()
             } else {
-                enterPeerSearchingState()
-                toast("对手已断开，正在寻找对手")
+                renderConnectionState(通信器.连接状态流.value)
             }
         }
     }
@@ -374,9 +353,6 @@ class MainActivity : ComponentActivity() {
         roundOver = false
         choiceSendInProgress = false
         newRoundSendInProgress = false
-        pendingMoveAckToken = null
-        pendingMoveAck = null
-        pendingNewRoundAck = null
     }
 
     private fun toggleConnection() {
@@ -387,6 +363,14 @@ class MainActivity : ComponentActivity() {
             val state = 通信器.连接状态流.value
             try {
                 if (state is 连接状态.已连接 || state is 连接状态.扫描广播中 || state is 连接状态.启动中) {
+                    peerSessionActive = false
+                    waitingForPeerReconnect = false
+                    onlineNoticeSent = false
+                    resetRoundData()
+                    hideGameUi()
+                    btnConnect.text = "断开中"
+                    updateConnectionUI("未连接", R.drawable.status_dot_gray)
+                    hintText.text = "已断开，点击「开始连接」重新连接"
                     sendPeerStopNotice()
                     delay(200L)
                     通信器.停止()
@@ -422,20 +406,24 @@ class MainActivity : ComponentActivity() {
     }
 
     private suspend fun sendPeerStopNotice() {
-        repeat(3) {
-            通信器.发送(JSONObject().put("t", "d"))
-            delay(80L)
-        }
+        sendShortMessageRepeated(
+            message = JSONObject().put("t", "d"),
+            repeats = 3,
+            gapMillis = 80L,
+            timeoutMillis = DISCONNECT_NOTICE_TIMEOUT_MS,
+        )
     }
 
     private fun sendOnlineNoticeOnce() {
         if (onlineNoticeSent) return
         onlineNoticeSent = true
         scope.launch {
-            repeat(3) {
-                通信器.发送(JSONObject().put("t", "o"))
-                delay(120L)
-            }
+            sendShortMessageRepeated(
+                message = JSONObject().put("t", "o"),
+                repeats = 3,
+                gapMillis = 120L,
+                timeoutMillis = NOTICE_SEND_TIMEOUT_MS,
+            )
         }
     }
 
@@ -449,7 +437,12 @@ class MainActivity : ComponentActivity() {
                 val ackToken = payload.drop(1).take(1)
                 if (ackToken.isNotBlank()) {
                     scope.launch {
-                        通信器.发送(JSONObject().put("a", ackToken))
+                        sendShortMessageRepeated(
+                            message = JSONObject().put("a", ackToken),
+                            repeats = 3,
+                            gapMillis = 80L,
+                            timeoutMillis = NOTICE_SEND_TIMEOUT_MS,
+                        )
                     }
                 }
                 waitingForPeerReconnect = false
@@ -461,7 +454,12 @@ class MainActivity : ComponentActivity() {
             msg.optString("t") == "n" -> {
                 if (waitingForPeerReconnect) return
                 scope.launch {
-                    通信器.发送(JSONObject().put("a", "n"))
+                    sendShortMessageRepeated(
+                        message = JSONObject().put("a", "n"),
+                        repeats = 3,
+                        gapMillis = 80L,
+                        timeoutMillis = NOTICE_SEND_TIMEOUT_MS,
+                    )
                 }
                 if (roundOver) resetRound()
             }
@@ -470,21 +468,17 @@ class MainActivity : ComponentActivity() {
             }
             msg.optString("t") == "o" || msg.optString("t") == "peer_online" -> {
                 scope.launch {
-                    通信器.发送(JSONObject().put("a", "o"))
+                    sendShortMessageRepeated(
+                        message = JSONObject().put("a", "o"),
+                        repeats = 3,
+                        gapMillis = 80L,
+                        timeoutMillis = NOTICE_SEND_TIMEOUT_MS,
+                    )
                 }
                 restorePeerSessionFromOnlineNotice()
-            }
-            msg.optString("a") == "n" -> {
-                pendingNewRoundAck?.complete(Unit)
             }
             msg.optString("a") == "o" -> {
                 restorePeerSessionFromOnlineNotice()
-            }
-            msg.has("a") || msg.optString("t") == "move_ack" -> {
-                val ack = msg.optString("a")
-                if (ack == pendingMoveAckToken || msg.optString("t") == "move_ack") {
-                    pendingMoveAck?.complete(Unit)
-                }
             }
         }
     }
@@ -578,6 +572,25 @@ class MainActivity : ComponentActivity() {
         return token
     }
 
+    private suspend fun sendShortMessageRepeated(
+        message: JSONObject,
+        repeats: Int,
+        gapMillis: Long,
+        timeoutMillis: Long,
+    ): Boolean {
+        var sent = false
+        repeat(repeats) { index ->
+            val result = withTimeoutOrNull(timeoutMillis) {
+                通信器.发送(message)
+            }
+            if (result == 发送结果.已写入) {
+                sent = true
+            }
+            if (index < repeats - 1) delay(gapMillis)
+        }
+        return sent
+    }
+
     private fun checkResult() {
         val mine = myChoice ?: return
         val opp = opponentChoice ?: return
@@ -622,6 +635,8 @@ class MainActivity : ComponentActivity() {
 
     private companion object {
         const val ONLINE_NOTICE_ACCEPT_DELAY_MS = 500L
+        const val NOTICE_SEND_TIMEOUT_MS = 500L
+        const val DISCONNECT_NOTICE_TIMEOUT_MS = 180L
     }
 
     private fun requestPermissions() {
