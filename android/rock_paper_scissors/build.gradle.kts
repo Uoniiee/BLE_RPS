@@ -11,8 +11,8 @@ android {
         applicationId = "com.ideas.rps"
         minSdk = 26
         targetSdk = 35
-        versionCode = 28
-        versionName = "1.0.27"
+        versionCode = 29
+        versionName = "1.0.28"
     }
 
     buildFeatures {
@@ -43,7 +43,7 @@ tasks.register("renameApk") {
         copy {
             from(layout.buildDirectory.file("outputs/apk/debug/rock_paper_scissors-debug.apk"))
             into(layout.buildDirectory.dir("outputs/apk/debug"))
-            rename { "rock_paper_scissors-v1.0.27-debug.apk" }
+            rename { "rock_paper_scissors-v1.0.28-debug.apk" }
         }
     }
 }

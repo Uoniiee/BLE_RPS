@@ -43,6 +43,7 @@ class MainActivity : ComponentActivity() {
     private var waitingForPeerReconnect = false
     private var onlineNoticeSent = false
     private var peerSessionActive = false
+    private var peerLostAtMillis = 0L
     private var choiceSendInProgress = false
     private var newRoundSendInProgress = false
     private var moveSequence = 0
@@ -184,6 +185,7 @@ class MainActivity : ComponentActivity() {
         when (state) {
             连接状态.未启动 -> {
                 peerSessionActive = false
+                waitingForPeerReconnect = false
                 onlineNoticeSent = false
                 btnConnect.text = "开始连接"
                 btnConnect.isEnabled = !connectionOperationInProgress
@@ -205,20 +207,22 @@ class MainActivity : ComponentActivity() {
             is 连接状态.已连接 -> {
                 btnConnect.text = "断开"
                 btnConnect.isEnabled = !connectionOperationInProgress
-                updateConnectionUI("已连接 (${state.连接通道数量} 通道)", R.drawable.status_dot_green)
-                sendOnlineNoticeOnce()
                 if (waitingForPeerReconnect) {
                     peerSessionActive = false
+                    sendOnlineNoticeOnce()
                     updateConnectionUI("寻找对手...", R.drawable.status_dot_blue)
                     hintText.text = "对手已断开，正在寻找对手..."
                     hideGameUi()
                 } else {
+                    sendOnlineNoticeOnce()
+                    updateConnectionUI("已连接 (${state.连接通道数量} 通道)", R.drawable.status_dot_green)
                     peerSessionActive = true
                     renderRoundUi()
                 }
             }
             is 连接状态.出错 -> {
                 peerSessionActive = false
+                waitingForPeerReconnect = false
                 onlineNoticeSent = false
                 btnConnect.text = "开始连接"
                 btnConnect.isEnabled = !connectionOperationInProgress
@@ -428,15 +432,20 @@ class MainActivity : ComponentActivity() {
         if (onlineNoticeSent) return
         onlineNoticeSent = true
         scope.launch {
-            通信器.发送(JSONObject().put("t", "o"))
+            repeat(3) {
+                通信器.发送(JSONObject().put("t", "o"))
+                delay(120L)
+            }
         }
     }
 
     private fun handleMessage(msg: JSONObject) {
         when {
             msg.has("m") -> {
+                if (waitingForPeerReconnect) return
                 val payload = msg.getString("m")
                 val move = payload.take(1)
+                if (move !in listOf("r", "s", "p")) return
                 val ackToken = payload.drop(1).take(1)
                 if (ackToken.isNotBlank()) {
                     scope.launch {
@@ -450,6 +459,7 @@ class MainActivity : ComponentActivity() {
                 checkResult()
             }
             msg.optString("t") == "n" -> {
+                if (waitingForPeerReconnect) return
                 scope.launch {
                     通信器.发送(JSONObject().put("a", "n"))
                 }
@@ -459,12 +469,16 @@ class MainActivity : ComponentActivity() {
                 enterPeerSearchingState()
             }
             msg.optString("t") == "o" || msg.optString("t") == "peer_online" -> {
-                waitingForPeerReconnect = false
-                resetRoundData()
-                renderConnectionState(通信器.连接状态流.value)
+                scope.launch {
+                    通信器.发送(JSONObject().put("a", "o"))
+                }
+                restorePeerSessionFromOnlineNotice()
             }
             msg.optString("a") == "n" -> {
                 pendingNewRoundAck?.complete(Unit)
+            }
+            msg.optString("a") == "o" -> {
+                restorePeerSessionFromOnlineNotice()
             }
             msg.has("a") || msg.optString("t") == "move_ack" -> {
                 val ack = msg.optString("a")
@@ -493,18 +507,14 @@ class MainActivity : ComponentActivity() {
                     || event.contains("通知订阅写入成功")
                 )
         ) {
-            waitingForPeerReconnect = false
-            resetRoundData()
-            renderConnectionState(通信器.连接状态流.value)
+            sendOnlineNoticeOnce()
         }
     }
 
     private fun handlePeerStates(peers: List<邻机状态>) {
         val hasWritablePeer = peers.any { it.可写入 }
         if (!connectionOperationInProgress && waitingForPeerReconnect && hasWritablePeer) {
-            waitingForPeerReconnect = false
-            resetRoundData()
-            renderConnectionState(通信器.连接状态流.value)
+            sendOnlineNoticeOnce()
         }
 
         if (!connectionOperationInProgress && peerSessionActive) {
@@ -525,10 +535,31 @@ class MainActivity : ComponentActivity() {
     private fun enterPeerSearchingState() {
         peerSessionActive = false
         waitingForPeerReconnect = true
+        onlineNoticeSent = false
+        peerLostAtMillis = System.currentTimeMillis()
         resetRoundData()
         updateConnectionUI("寻找对手...", R.drawable.status_dot_blue)
         hintText.text = "对手已断开，正在寻找对手..."
         hideGameUi()
+    }
+
+    private fun restorePeerSessionFromOnlineNotice() {
+        if (waitingForPeerReconnect) {
+            val elapsed = System.currentTimeMillis() - peerLostAtMillis
+            if (elapsed < ONLINE_NOTICE_ACCEPT_DELAY_MS) return
+            waitingForPeerReconnect = false
+            peerSessionActive = true
+            onlineNoticeSent = true
+            resetRoundData()
+            renderConnectionState(通信器.连接状态流.value)
+            return
+        }
+
+        if (myChoice != null || opponentChoice != null || roundOver || choiceSendInProgress || newRoundSendInProgress) {
+            return
+        }
+        resetRoundData()
+        renderConnectionState(通信器.连接状态流.value)
     }
 
     private fun isRoundUiVisible(): Boolean =
@@ -587,6 +618,10 @@ class MainActivity : ComponentActivity() {
             "p" -> if (m2 == "r") 1 else -1
             else -> 0
         }
+    }
+
+    private companion object {
+        const val ONLINE_NOTICE_ACCEPT_DELAY_MS = 500L
     }
 
     private fun requestPermissions() {
